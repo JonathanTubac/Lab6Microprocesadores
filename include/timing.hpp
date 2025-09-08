@@ -1,6 +1,6 @@
-// Autor: Tu Nombre
+// Autor: Jonathan Tubac
 // Curso: CC3086 - Programación de Microprocesadores
-// Fecha: 2025
+// Fecha: 07/09/2025
 // Propósito: Proveer un temporizador simple en segundos (double)
 // basado en clock_gettime para medir rendimiento en las prácticas.
 

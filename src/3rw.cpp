@@ -2,75 +2,89 @@
 #include <vector>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <random>
+#include <string>
 #include "../include/timing.hpp"
 
-constexpr int NBUCKET = 16;
+constexpr int NBUCKET=1024;
+struct Node{ int k,v; Node* next; };
 
-struct Node{
-    int k,v;
-    Node* next;
-};
+struct MapRW{ Node* b[NBUCKET]{}; pthread_rwlock_t rw=PTHREAD_RWLOCK_INITIALIZER; };
+struct MapM { Node* b[NBUCKET]{}; pthread_mutex_t m =PTHREAD_MUTEX_INITIALIZER; };
 
-struct Map {
-    Node* b[NBUCKET]{};
-    pthread_rwlock_t rw = PTHREAD_RWLOCK_INITIALIZER;
-};
+static int h(int k){ return (k*2654435761u)&(NBUCKET-1); }
 
-int map_get(Map* m, int k){
+int map_get_rw(MapRW* m,int k){
     pthread_rwlock_rdlock(&m->rw);
-    int idx = k % NBUCKET;
-    Node* n = m->b[idx];
-    while(n){
-        if(n->k==k){
-            int val=n->v;
-            pthread_rwlock_unlock(&m->rw);
-            return val;
-        }
-        n=n->next;
-    }
+    Node* n=m->b[h(k)];
+    while(n && n->k!=k) n=n->next;
+    int v=n? n->v:-1;
     pthread_rwlock_unlock(&m->rw);
-    return -1;
+    return v;
 }
-
-void map_put(Map* m, int k, int v){
+void map_put_rw(MapRW* m,int k,int v){
     pthread_rwlock_wrlock(&m->rw);
-    int idx = k % NBUCKET;
-    Node* n = new Node{k,v,m->b[idx]};
-    m->b[idx]=n;
+    int idx=h(k); Node* n=m->b[idx];
+    while(n && n->k!=k) n=n->next;
+    if(n) n->v=v; else { n=new Node{k,v,m->b[idx]}; m->b[idx]=n; }
     pthread_rwlock_unlock(&m->rw);
 }
+int map_get_m(MapM* m,int k){
+    pthread_mutex_lock(&m->m);
+    Node* n=m->b[h(k)];
+    while(n && n->k!=k) n=n->next;
+    int v=n? n->v:-1;
+    pthread_mutex_unlock(&m->m);
+    return v;
+}
+void map_put_m(MapM* m,int k,int v){
+    pthread_mutex_lock(&m->m);
+    int idx=h(k); Node* n=m->b[idx];
+    while(n && n->k!=k) n=n->next;
+    if(n) n->v=v; else { n=new Node{k,v,m->b[idx]}; m->b[idx]=n; }
+    pthread_mutex_unlock(&m->m);
+}
 
-void* reader(void* p){
-    Map* m = static_cast<Map*>(p);
-    for(int i=0;i<10000;i++){
-        map_get(m,i%100);
+struct Args{ int id,ops,read_pct; bool use_rw; MapRW* mrw; MapM* mm; };
+void* worker(void* p){
+    auto* a=(Args*)p;
+    std::mt19937 rng(1234u+a->id);
+    std::uniform_int_distribution<int> K(0,100000),P(0,99);
+    for(int i=0;i<a->ops;i++){
+        int k=K(rng);
+        if(P(rng)<a->read_pct){
+            if(a->use_rw) map_get_rw(a->mrw,k); else map_get_m(a->mm,k);
+        }else{
+            if(a->use_rw) map_put_rw(a->mrw,k,k); else map_put_m(a->mm,k,k);
+        }
     }
     return nullptr;
 }
 
-void* writer(void* p){
-    Map* m = static_cast<Map*>(p);
-    for(int i=0;i<1000;i++){
-        map_put(m,i,i*10);
+int main(int argc,char** argv){
+    int T=(argc>1)?atoi(argv[1]):4;
+    int ops=(argc>2)?atoi(argv[2]):200000;
+    int read_pct=(argc>3)?atoi(argv[3]):90;
+    std::string mode=(argc>4)?argv[4]:"rw";
+    bool use_rw=(mode=="rw");
+
+    MapRW mrw; MapM mm;
+    std::vector<pthread_t> th(T);
+
+    double t0=now_s();
+    for(int i=0;i<T;i++){
+        Args* a=new Args{i,ops,read_pct,use_rw,&mrw,&mm};
+        pthread_create(&th[i],nullptr,worker,a);
     }
-    return nullptr;
-}
+    for(int i=0;i<T;i++) pthread_join(th[i],nullptr);
+    double t1=now_s();
 
-int main(){
-    Map m;
-    pthread_t r1,r2,r3,w1;
+    double dt=t1-t0;
+    double total_ops=(double)T*ops;
+    double thr=total_ops/dt;
 
-    double start = now_s();
-    pthread_create(&r1,nullptr,reader,&m);
-    pthread_create(&r2,nullptr,reader,&m);
-    pthread_create(&r3,nullptr,reader,&m);
-    pthread_create(&w1,nullptr,writer,&m);
-    pthread_join(r1,nullptr);
-    pthread_join(r2,nullptr);
-    pthread_join(r3,nullptr);
-    pthread_join(w1,nullptr);
-    double end = now_s();
-
-    printf("Tiempo total lectores/escritores: %.6f s\n", end-start);
+    printf("mode=%s T=%d ops=%d read_pct=%d time=%.6f s throughput=%.0f ops/s\n",
+           mode.c_str(),T,ops,read_pct,dt,thr);
     return 0;
 }

@@ -1,6 +1,6 @@
-# Autor: Tu Nombre
+# Autor: Jonathan Tubac
 # Curso: CC3086 - Programación de Microprocesadores
-# Fecha: 2025
+# Fecha: 07/09/2025
 # Propósito: Compilar todas las prácticas del Laboratorio 6 (Pthreads)
 
 CXX = g++
